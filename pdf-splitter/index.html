@@ -40,6 +40,11 @@ input[type=number]{width:72px;padding:6px 8px;border-radius:6px;border:1px solid
 #result{margin-top:8px}
 #result a{color:#9cc0ff}
 .muted{color:var(--muted)}
+#progWrap{padding:10px 14px;background:var(--panel);border-bottom:1px solid var(--line)}
+#progBar{height:10px;background:#16181b;border-radius:999px;overflow:hidden;border:1px solid var(--line)}
+#progFill{height:100%;width:0;background:var(--accent);transition:width .2s}
+#progFill.err{background:var(--bad)}
+#progTxt{margin-top:6px;color:var(--muted);font-size:13px}
 @media (max-width:600px){.page .tag{display:none}#top .name{max-width:60vw}}
 </style>
 </head>
@@ -59,6 +64,7 @@ input[type=number]{width:72px;padding:6px 8px;border-radius:6px;border:1px solid
     <button class="primary" id="pickBtn">Choose PDF</button>
     <p class="muted" style="margin-bottom:0">Then type page ranges at the bottom. Pages you don't cover become their own PDF automatically.</p>
   </div></div>
+  <div id="progWrap" hidden><div id="progBar"><div id="progFill"></div></div><div id="progTxt"></div></div>
   <div id="viewer" hidden></div>
   <div id="dock" hidden>
     <div id="rows"></div>
@@ -86,19 +92,41 @@ const drop = $("drop");
 ["dragleave","drop"].forEach(t => document.addEventListener(t, e => { e.preventDefault(); drop.classList.remove("over"); }));
 document.addEventListener("drop", e => { const f = e.dataTransfer.files[0]; if (f) upload(f); });
 
-async function upload(f) {
-  $("fname").textContent = "Uploading " + f.name + " ...";
-  const fd = new FormData(); fd.append("file", f);
-  const r = await fetch("/api/upload", { method: "POST", body: fd });
-  const j = await r.json();
-  if (!r.ok) { $("fname").textContent = j.error || "Upload failed"; return; }
-  fileId = j.id; total = j.pages;
-  $("fname").textContent = j.name + ".pdf  (" + total + " pages)";
-  $("ofTotal").textContent = "/ " + total; $("goto").max = total;
-  $("rows").innerHTML = ""; addRow(); $("result").innerHTML = "";
-  doc = await pdfjsLib.getDocument("/api/file/" + fileId).promise;
-  drop.hidden = true; $("viewer").hidden = false; $("dock").hidden = false;
-  await buildPages(); refresh();
+function upload(f) {
+  if (!/\.pdf$/i.test(f.name)) { $("fname").textContent = "Please choose a .pdf file"; return; }
+  const bar = $("progWrap"), fill = $("progFill"), txt = $("progTxt");
+  bar.hidden = false; fill.style.width = "0%"; fill.classList.remove("err");
+  $("fname").textContent = f.name;
+  const mb = x => (x / 1048576).toFixed(1) + " MB";
+  const xhr = new XMLHttpRequest();
+  xhr.open("POST", "/api/upload");
+  xhr.upload.onprogress = e => {
+    if (!e.lengthComputable) { txt.textContent = "Uploading..."; return; }
+    const pc = Math.round(e.loaded / e.total * 100);
+    fill.style.width = pc + "%";
+    txt.textContent = "Uploading " + pc + "%  (" + mb(e.loaded) + " / " + mb(e.total) + ")";
+  };
+  xhr.upload.onload = () => { fill.style.width = "100%"; txt.textContent = "Uploaded, reading PDF..."; };
+  const fail = m => { fill.classList.add("err"); fill.style.width = "100%"; txt.textContent = m; };
+  xhr.onerror = () => fail("Upload failed: the splitter server is not running. Double-click PDF Splitter on the desktop and try again.");
+  xhr.ontimeout = () => fail("Upload timed out, try again.");
+  xhr.onload = async () => {
+    let j = {}; try { j = JSON.parse(xhr.responseText); } catch (e) {}
+    if (xhr.status !== 200) { fail(j.error || ("Upload failed (" + xhr.status + ")")); return; }
+    fileId = j.id; total = j.pages;
+    $("fname").textContent = j.name + ".pdf  (" + total + " pages)";
+    $("ofTotal").textContent = "/ " + total; $("goto").max = total;
+    $("rows").innerHTML = ""; addRow(); $("result").innerHTML = "";
+    try {
+      txt.textContent = "Opening " + total + " pages...";
+      const task = pdfjsLib.getDocument("/api/file/" + fileId);
+      task.onProgress = e => { if (e.total) { fill.style.width = Math.round(e.loaded / e.total * 100) + "%"; txt.textContent = "Opening PDF " + Math.round(e.loaded / e.total * 100) + "%"; } };
+      doc = await task.promise;
+      drop.hidden = true; $("viewer").hidden = false; $("dock").hidden = false;
+      await buildPages(); refresh(); bar.hidden = true;
+    } catch (e) { fail("Could not open the PDF in the viewer: " + e.message); }
+  };
+  xhr.send((() => { const fd = new FormData(); fd.append("file", f); return fd; })());
 }
 
 async function buildPages() {
