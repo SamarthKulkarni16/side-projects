@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# shrinkpdf file.pdf          best quality that fits 200 MB (else smallest readable)
+# shrinkpdf file.pdf 150      same, other target in MB
+# shrinkpdf file.pdf lossless no quality change
+# shrinkpdf file.pdf strong   images capped near 300 dpi (slight loss, smaller)
+set -e
+in="$1"; mode="${2:-200}"
+[ -f "$in" ] || { echo "usage: shrinkpdf file.pdf [strong]"; exit 1; }
+if [[ "$mode" =~ ^[0-9]+$ ]]; then
+  out="${in%.*}-${mode}mb.pdf"
+  [ -e "$out" ] && { echo "$out already exists"; exit 1; }
+  exec python3 "$(dirname "$(readlink -f "$0")")/target.py" "$in" "$out" "$mode"
+fi
+out="${in%.*}-small.pdf"
+[ -e "$out" ] && { echo "$out already exists"; exit 1; }
+tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
+src="$in"
+if [ "$mode" = strong ]; then
+  gs -q -dSAFER -dBATCH -dNOPAUSE -sDEVICE=pdfwrite -dPDFSETTINGS=/printer -o "$tmp/gs.pdf" "$in"
+  src="$tmp/gs.pdf"
+fi
+"$HOME/.local/bin/ocrmypdf" --tesseract-timeout 0 --skip-text --optimize 1 --output-type pdf --fast-web-view 1 "$src" "$out"
+a=$(stat -Lc%s "$in"); b=$(stat -c%s "$out")
+echo "before: $((a/1048576)) MB  after: $((b/1048576)) MB  saved: $(( (a-b)*100/a ))%"
+[ "$b" -lt "$a" ] || echo "no size gain, keep the original"
